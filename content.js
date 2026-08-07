@@ -2,6 +2,7 @@
   const launcherClass = 'stuco-grade-import';
   const attendanceOrigin = 'https://attendance.coderhue.dev';
   const debugKey = 'stucoAttendanceDebug';
+  const pendingKey = 'stucoPendingAssignmentAttendance';
   function debug(level, message, details) {
     const entry={at:new Date().toISOString(),message,details};
     console[level](`[StuCo Attendance] ${message}`,details ?? '');
@@ -10,6 +11,8 @@
   try { const previous=JSON.parse(sessionStorage.getItem(debugKey) || '[]'); if (previous.length) console.info('[StuCo Attendance] Previous run (survived refresh)',previous); } catch {}
   let activeAssignmentId = null;
   let activeAssignmentName = null;
+  let pendingFinishTimer = null;
+  let pendingFinishActive = false;
 
   function attendanceFetch(path) {
     return new Promise((resolve, reject) => chrome.runtime.sendMessage({type: 'stuco-attendance-fetch', path}, response => {
@@ -80,10 +83,140 @@
     });
     addMenuItem();
   }
-  watchMenus(); new MutationObserver(watchMenus).observe(document.documentElement,{childList:true,subtree:true});
+  function refreshSchoologyUI() {
+    watchMenus();
+    installAssignmentAttendanceHelper();
+    schedulePendingAttendanceFinish();
+  }
+  refreshSchoologyUI(); new MutationObserver(refreshSchoologyUI).observe(document.documentElement,{childList:true,subtree:true});
 
   function schoologyDate(date) { const [year,month,day]=date.split('-'); return `${Number(month)}/${Number(day)}/${year.slice(-2)}`; }
   function attendanceTitle(date) { return `Attendance (${schoologyDate(date)})`; }
+
+  function normalizeText(value) { return String(value || '').replace(/\s+/g,' ').trim(); }
+  function fieldDescription(input) { const labels=input.labels?[...input.labels].map(label=>label.textContent):[];return [input.name,input.id,input.getAttribute('aria-label'),input.placeholder,...labels].filter(Boolean).join(' '); }
+  function validIsoDate(year,month,day) {
+    const date=new Date(Date.UTC(year,month-1,day));
+    return date.getUTCFullYear()===year && date.getUTCMonth()===month-1 && date.getUTCDate()===day;
+  }
+  function parseSchoologyDate(value) {
+    const text=normalizeText(value);
+    let match=text.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+    if(match){const year=Number(match[1]),month=Number(match[2]),day=Number(match[3]);return validIsoDate(year,month,day)?`${year}-${String(month).padStart(2,'0')}-${String(day).padStart(2,'0')}`:null;}
+    match=text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/);
+    if(!match)return null;
+    const month=Number(match[1]),day=Number(match[2]),year=match[3].length===2?2000+Number(match[3]):Number(match[3]);
+    return validIsoDate(year,month,day)?`${year}-${String(month).padStart(2,'0')}-${String(day).padStart(2,'0')}`:null;
+  }
+  function assignmentTitleInput(form) {
+    return form.querySelector('#edit-title,input[name="title"],input[name$="[title]"]') || [...form.querySelectorAll('input[type="text"]')].find(input=>/assignment.*(name|title)|(name|title).*assignment/i.test(fieldDescription(input)));
+  }
+  function assignmentDueDateInput(form) {
+    const inputs=[...form.querySelectorAll('input')].filter(input=>/due.*date|date.*due/i.test(fieldDescription(input)));
+    return inputs.find(isVisible) || inputs[0] || null;
+  }
+  function nativeAssignmentCreateButton(form) {
+    return [...form.querySelectorAll('button[type="submit"],input[type="submit"]')].find(button=>!button.classList.contains('stuco-create-attendance') && /^(create|create assignment|save)$/i.test(normalizeText(button.textContent || button.value)) && isVisible(button)) || null;
+  }
+  function assignmentIdFromUrl(value) {
+    let path;try{path=new URL(value,location.origin).pathname;}catch{return null;}
+    const patterns=[/\/assignment\/edit\/\d+\/(\d+)(?:\/|$)/,/\/assignment\/(\d+)(?:\/|$)/,/\/assessments\/(\d+)(?:\/|$)/];
+    for(const pattern of patterns){const match=path.match(pattern);if(match)return match[1];}
+    return null;
+  }
+  function accessibleDocuments() {
+    const documents=[document];
+    try{if(window.top.document!==document)documents.push(window.top.document);}catch{}
+    return documents;
+  }
+  function assignmentRecords() {
+    const records=[];
+    accessibleDocuments().forEach(doc=>doc.querySelectorAll('a[href]').forEach(link=>{const id=assignmentIdFromUrl(link.href);if(id)records.push({id,title:normalizeText(link.textContent),href:link.href});}));
+    return records;
+  }
+  function currentCourseId() { return location.pathname.match(/\/course\/(\d+)/)?.[1] || null; }
+  function resolveCreatedAssignmentId(pending) {
+    const fromPage=assignmentIdFromUrl(location.href);if(fromPage && !pending.beforeIds.includes(fromPage))return fromPage;
+    const records=assignmentRecords();
+    const exact=records.filter(record=>record.title===normalizeText(pending.title) && !pending.beforeIds.includes(record.id));
+    if(exact.length)return exact.sort((a,b)=>Number(b.id)-Number(a.id))[0].id;
+    const newRecords=records.filter(record=>!pending.beforeIds.includes(record.id));
+    if(newRecords.length===1)return newRecords[0].id;
+    return null;
+  }
+  function readPendingAttendance() {
+    try{const pending=JSON.parse(sessionStorage.getItem(pendingKey) || 'null');return pending && pending.eventId ? pending : null;}catch{return null;}
+  }
+  function savePendingAttendance(pending) { sessionStorage.setItem(pendingKey,JSON.stringify(pending)); }
+  function showStuCoNotice(message,type='success') {
+    let target=document;try{target=window.top.document;}catch{}
+    target.querySelector('.stuco-assignment-notice')?.remove();
+    const notice=target.createElement('div');notice.className=`stuco-assignment-notice is-${type}`;notice.textContent=message;target.body.appendChild(notice);
+    window.setTimeout(()=>notice.remove(),8000);
+  }
+  function schedulePendingAttendanceFinish() {
+    if(window.top!==window || pendingFinishTimer || pendingFinishActive)return;
+    const pending=readPendingAttendance();if(!pending || (pending.lastAttempt && Date.now()-pending.lastAttempt<4000))return;
+    pendingFinishTimer=window.setTimeout(()=>{pendingFinishTimer=null;finishPendingAttendance();},350);
+  }
+  async function finishPendingAttendance() {
+    if(window.top!==window || pendingFinishActive)return;
+    const pending=readPendingAttendance();if(!pending)return;
+    if(Date.now()-Number(pending.createdAt || 0)>30*60*1000){sessionStorage.removeItem(pendingKey);return;}
+    const pageCourse=currentCourseId();if(pageCourse && pending.courseId && pageCourse!==pending.courseId)return;
+    pendingFinishActive=true;pending.lastAttempt=Date.now();savePendingAttendance(pending);
+    try {
+      for(let attempt=0;attempt<24;attempt+=1){
+        const assignmentId=resolveCreatedAssignmentId(pending);
+        if(assignmentId){
+          debug('info','Linking newly created Schoology assignment',{assignmentId,eventId:pending.eventId,title:pending.title});
+          await linkAttendanceEvent(pending.eventId,assignmentId);
+          sessionStorage.removeItem(pendingKey);
+          showStuCoNotice('Schoology assignment and attendance created and linked.');
+          return;
+        }
+        await new Promise(resolve=>window.setTimeout(resolve,500));
+      }
+      showStuCoNotice('Attendance was created. If it is not linked yet, open the gradebook item and choose Import attendance.','warning');
+    } catch(error) {
+      debug('error','Automatic attendance linking failed',{message:error?.message || String(error),eventId:pending.eventId});
+      showStuCoNotice(error?.message || 'Attendance was created, but it could not be linked automatically.','error');
+    } finally { pendingFinishActive=false; }
+  }
+  async function createAttendanceFromAssignment(form,button,status) {
+    const titleInput=assignmentTitleInput(form),dueInput=assignmentDueDateInput(form),nativeButton=nativeAssignmentCreateButton(form);
+    if(!titleInput || !nativeButton){status.textContent='Schoology’s assignment fields could not be found.';status.className='stuco-assignment-helper-status is-error';return;}
+    if(!form.reportValidity())return;
+    const title=normalizeText(titleInput.value),eventDate=parseSchoologyDate(dueInput?.value);
+    if(!title){status.textContent='Enter the assignment name first.';status.className='stuco-assignment-helper-status is-error';titleInput.focus();return;}
+    if(!eventDate){status.textContent='Set the assignment due date first.';status.className='stuco-assignment-helper-status is-error';dueInput?.focus();return;}
+    button.disabled=true;status.className='stuco-assignment-helper-status';
+    try {
+      let pending=readPendingAttendance();
+      if(!pending || pending.title!==title || pending.eventDate!==eventDate){
+        status.textContent='Creating attendance…';
+        const result=await createAttendanceEvent(eventDate,'',title);
+        pending={eventId:Number(result.event.id),title,eventDate,courseId:currentCourseId(),beforeIds:[...new Set(assignmentRecords().map(record=>record.id))],createdAt:Date.now(),lastAttempt:0};
+        savePendingAttendance(pending);
+      }
+      status.textContent='Creating the Schoology assignment…';
+      nativeButton.click();
+      window.setTimeout(()=>{if(document.contains(button)){button.disabled=false;status.textContent='Attendance is ready. Fix any Schoology errors, then click Create attendance again.';}},5000);
+    } catch(error) {
+      button.disabled=false;status.className='stuco-assignment-helper-status is-error';status.textContent=error?.message || 'Attendance could not be created.';
+    }
+  }
+  function installAssignmentAttendanceHelper() {
+    document.querySelectorAll('form').forEach(form=>{
+      if(form.querySelector('.stuco-assignment-helper'))return;
+      const nativeButton=nativeAssignmentCreateButton(form),titleInput=assignmentTitleInput(form),pageLooksRight=/\/materials\/assignments\/add(?:\/|$)/.test(location.pathname) || [...document.querySelectorAll('h1,h2,[role="heading"],.page-title')].some(heading=>/create assignment/i.test(normalizeText(heading.textContent)));
+      if(!pageLooksRight || !nativeButton || !titleInput)return;
+      const helper=document.createElement('div');helper.className='stuco-assignment-helper';
+      helper.innerHTML='<button type="button" class="stuco-create-attendance">Create attendance</button><span class="stuco-assignment-helper-status">Creates the Schoology assignment and links attendance using its due date.</span>';
+      const actions=nativeButton.closest('.form-actions') || nativeButton.parentElement;actions.insertBefore(helper,nativeButton);
+      const button=helper.querySelector('button'),status=helper.querySelector('.stuco-assignment-helper-status');button.addEventListener('click',()=>createAttendanceFromAssignment(form,button,status));
+    });
+  }
 
   function assignmentDate() {
     const match=activeAssignmentName?.match(/\((\d{1,2})\/(\d{1,2})\/(\d{2,4})\)/);
