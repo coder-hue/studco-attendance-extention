@@ -29,4 +29,14 @@
 #stuco-grade-modal button:not(.stuco-close):not(.stuco-primary){min-height:42px;margin:0 7px 0 0;padding:10px 14px;border:0;border-radius:8px;background:#1d4ed8;color:#fff;font-weight:750;cursor:pointer}
 #stuco-grade-modal button.secondary{background:#eef2ff!important;color:#1d4ed8!important}
 .stuco-ok{color:#067647}.stuco-missing{color:#b42318}
+.stuco-assignment-helper{display:inline-flex;max-width:100%;align-items:center;gap:12px;margin:8px 14px 8px 0;padding:0;vertical-align:middle;font:14px/1.4 Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+.stuco-assignment-helper .stuco-create-attendance{flex:0 0 auto;min-height:40px;margin:0;padding:9px 16px;border:1px solid #174ccf;border-radius:7px;background:#1d4ed8;color:#fff;font:inherit;font-weight:750;line-height:1.2;box-shadow:0 1px 2px rgba(15,23,42,.12);cursor:pointer}
+.stuco-assignment-helper .stuco-create-attendance:hover{background:#1e40af}
+.stuco-assignment-helper .stuco-create-attendance:focus{outline:3px solid rgba(37,99,235,.2);outline-offset:2px}
+.stuco-assignment-helper .stuco-create-attendance:disabled{cursor:wait;opacity:.58}
+.stuco-assignment-helper-status{max-width:440px;color:#526174;font-weight:500}
+.stuco-assignment-helper-status.is-error{color:#b42318}
+.stuco-assignment-notice{position:fixed;right:22px;bottom:22px;z-index:2147483647;max-width:min(430px,calc(100vw - 32px));padding:14px 17px;border:1px solid #b7dfc9;border-radius:10px;background:#ecfdf3;color:#05603a;font:700 14px/1.4 Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;box-shadow:0 18px 45px rgba(15,23,42,.2)}
+.stuco-assignment-notice.is-warning{border-color:#f3d38c;background:#fffaeb;color:#8a4b08}
+.stuco-assignment-notice.is-error{border-color:#f5b8c0;background:#fff1f2;color:#a5102c}
 @media(max-width:640px){#stuco-grade-modal{padding:12px}#stuco-grade-modal .stuco-panel{max-height:94vh;padding:26px 18px;border-radius:17px}#stuco-grade-modal .stuco-close{top:12px;right:12px}#stuco-grade-modal h2{font-size:25px}#stuco-grade-modal .stuco-choice{padding:16px}}
